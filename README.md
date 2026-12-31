@@ -52,6 +52,10 @@ All paths are relative, so it works at `https://<user>.github.io/<repo>/`.
 | `tests/` | Parser and page tests |
 | `scripts/serve.mjs` | Local preview server, not used by the published site |
 
+## What it accepts
+
+Lowercase, spaces, hyphens, blank lines, list numbers (`1.`), `CIN:` or `LLPIN:` labels and trailing commas are all fine. Spreadsheet rows, GSTINs and lines with other text get a message saying what to fix. Likely typos, such as the letter O for zero, are pointed out but never corrected.
+
 ## Known limits
 
 - **No check digit is used.** A mistyped registration number can still have a valid format.

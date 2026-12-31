@@ -300,10 +300,18 @@ describe('cross-checks are warnings', () => {
     assert.deepEqual(warningsFor('U72200KA2013OPC123456'), ['OPC_BEFORE_2014']);
   });
 
-  test('listed PTC or OPC', () => {
+  test('listed PTC, OPC or FTC', () => {
+    assert.deepEqual(warningsFor('L72200KA2015FTC123456'), ['LISTED_PRIVATE']);
+    assert.deepEqual(warningsFor('U72200KA2015FTC123456'), []);
     assert.deepEqual(warningsFor('L72200KA2015PTC123456'), ['LISTED_PRIVATE']);
     assert.deepEqual(warningsFor('L72200KA2015OPC123456'), ['LISTED_PRIVATE']);
     assert.deepEqual(warningsFor('L72200KA2015PLC123456'), []);
+  });
+
+  test('registration number 000000', () => {
+    assert.deepEqual(warningsFor('U72200KA2015PTC000000'), ['ZERO_REGISTRATION_NUMBER']);
+    assert.deepEqual(warningsFor('U72200KA2015PTC000001'), []);
+    assert.deepEqual(warningsFor('L72200KA2015FTC000000'), ['LISTED_PRIVATE', 'ZERO_REGISTRATION_NUMBER']);
   });
 
   test('an error outranks a warning, and both are kept', () => {
@@ -375,6 +383,96 @@ describe('messy input', () => {
   });
 });
 
+describe('text pasted around a number', () => {
+  const accepts = (texts, normalized) => {
+    for (const text of texts) {
+      const entry = one(text);
+      assert.equal(entry.status, 'valid', JSON.stringify(text));
+      assert.equal(entry.normalized, normalized, JSON.stringify(text));
+      assert.equal(entry.raw, text);
+    }
+  };
+
+  test('trailing commas, semicolons and full stops are ignored', () => {
+    accepts([`${CIN},`, `${CIN} , `, `${CIN};`, `${CIN}.`, `${CIN},,\t`], CIN);
+    accepts(['AAB-1234,', 'aab1234,'], 'AAB-1234');
+  });
+
+  test('list numbers are ignored, including the tab Word adds', () => {
+    accepts([`1. ${CIN}`, `1.${CIN}`, `12) ${CIN}`, `(3) ${CIN}`, `4999.\t${CIN}`], CIN);
+    accepts(['1. AAB-1234', '2)\tAAB1234'], 'AAB-1234');
+  });
+
+  test('CIN and LLPIN labels are ignored', () => {
+    accepts([
+      `CIN: ${CIN}`, `cin:${CIN}`, `CIN ${CIN}`, `CIN - ${CIN}`, `CIN – ${CIN}`, `CIN${CIN}`,
+      `CIN No. ${CIN}`, `CIN No.: ${CIN}`, `CIN Number: ${CIN}`, `CIN\t${CIN}`,
+    ], CIN);
+    accepts(['LLPIN: AAB-1234', 'llpin AAB1234', 'LLPIN-AAB-1234', 'LLPIN No: AAB-1234'], 'AAB-1234');
+  });
+
+  test('all of them together', () => {
+    accepts([`  7. CIN: ${CIN.toLowerCase()}, `], CIN);
+  });
+
+  test('an LLPIN that starts with the letters CIN is not mistaken for a label', () => {
+    accepts(['CIN-1234', 'CIN1234', 'CIN 1234', '1. CIN-1234,', 'LLPIN: CIN-1234'], 'CIN-1234');
+    assert.equal(one('CIN-12O4').type, 'LLPIN');
+  });
+
+  test('error positions refer to the number, not the label', () => {
+    const entry = one('1. CIN: U72200XX2015PTC123456,');
+    assert.equal(entry.errors[0].start, 7);
+    assert.deepEqual(entry.segments.map((s) => s.text), ['U72200', 'XX', '2015PTC123456']);
+  });
+
+  test('the same number with and without a label is a duplicate', () => {
+    assert.equal(parse(`${CIN}\n1. CIN: ${CIN},`).entries[1].duplicateOf, 1);
+  });
+
+  test('a line of only punctuation or a list number is reported, not dropped', () => {
+    for (const text of [',', '...', '1.', 'CIN:']) assert.equal(one(text).status, 'error', text);
+  });
+
+  const onlyError = (text) => {
+    const entry = one(text);
+    assert.equal(entry.type, 'UNKNOWN', text);
+    assert.equal(entry.errors.length, 1, text);
+    return entry.errors[0];
+  };
+
+  test('a GSTIN is named as one', () => {
+    for (const text of ['29ABCDE1234F1Z5', '29abcde1234f1z5', '29 ABCDE1234F 1Z5,', '1. 29ABCDE1234F1Z5', 'GSTIN: 29ABCDE1234F1Z5']) {
+      assert.equal(onlyError(text).code, 'GSTIN_NOT_SUPPORTED', text);
+      assert.match(onlyError(text).message, /looks like a GSTIN/);
+    }
+  });
+
+  test('a spreadsheet row asks for only the number column', () => {
+    for (const text of [`Acme Pvt Ltd\t${CIN}`, `1\t${CIN}\tActive`, `${CIN}\tAcme`, 'Acme LLP\tAAB-1234', 'Acme\tMumbai']) {
+      assert.equal(onlyError(text).code, 'SPREADSHEET_ROW', text);
+      assert.match(onlyError(text).message, /spreadsheet row/);
+      assert.equal(one(text).normalized, text);
+    }
+  });
+
+  test('a stray tab at either end is not a spreadsheet row', () => {
+    accepts([`\t${CIN}`, `${CIN}\t\t`], CIN);
+  });
+
+  test('a name beside a number gets a clear message', () => {
+    for (const text of [`Acme Pvt Ltd ${CIN}`, `Acme, ${CIN}`, `${CIN} (Acme)`]) {
+      assert.equal(onlyError(text).code, 'EXTRA_TEXT', text);
+    }
+  });
+
+  test('very long runs of spaces or commas do not hang', () => {
+    const started = performance.now();
+    for (const filler of [' ', ',', '\t']) one(`A${filler.repeat(200_000)}B`);
+    assert.ok(performance.now() - started < 1000);
+  });
+});
+
 describe('duplicates', () => {
   test('are flagged, kept, and point to the first occurrence', () => {
     const { summary, entries } = parse([CIN, 'AAB-1234', CIN.toLowerCase(), 'aab1234', CIN].join('\n'));
@@ -418,7 +516,7 @@ describe('purity', () => {
 describe('large input', () => {
   test('5,000 mixed lines are all processed correctly and quickly', () => {
     const lines = Array.from({ length: 5000 }, (_, i) => {
-      const serial = String(i).padStart(6, '0');
+      const serial = String(i + 1).padStart(6, '0');
       switch (i % 5) {
         case 0: return `U72200KA2015PTC${serial}`;
         case 1: return `AAB-${serial.slice(2)}`;

@@ -13,6 +13,8 @@
 //   warnings    [{ code, message, start, end }]
 //   duplicateOf line number of the first occurrence, or null
 //
+// List numbers ("1."), "CIN:" / "LLPIN:" labels and trailing commas are ignored.
+//
 // start/end are 1-based positions counted after spaces and hyphens are removed.
 // They are null when an issue isn't about one place in the number.
 //
@@ -27,6 +29,7 @@ const CIN_LENGTH = 21;
 const LLPIN_LENGTH = 7;
 const EARLIEST_EXPECTED_YEAR = 1850;
 const OPC_FIRST_YEAR = 2014;
+const PRIVATE_CLASSES = ['PTC', 'OPC', 'FTC']; // not normally listed
 const NOT_ENCODED = 'Not encoded';
 
 const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
@@ -35,6 +38,11 @@ const DASHES = /[\u2010-\u2015\u2212]/g; // typographic dashes, often from Word 
 
 const CIN_SHAPE = /^[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}$/;
 const LLPIN_SHAPE = /^[A-Z]{3}-?\d{4}$/;
+const LIST_NUMBER = /^\s*(?:\d{1,6}[.)]|\(\d{1,6}\))\s*/; // "1." "1)" "(1)"
+const LABEL = /^\s*(?:CIN|LLPIN)(?:\s*(?:NO|NUMBER)\b\.?)?(?:\s*[:=-]\s*|\s+|(?=[LU]\d{4}))/i;
+const LLPIN_STARTING_CIN = /^CIN-?[A-Z\d]{4}$/; // CIN-1234 is a possible LLPIN, not a label
+const TRAILING_PUNCTUATION = /[\s,;.]/;
+const GSTIN_SHAPE = /^(?:GST(?:IN)?:?)?\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]{3}$/; // state code + PAN + 3 more
 const CIN_RUNS = /^([A-Z]+)(\d+)([A-Z]+)(\d+)([A-Z]+)(\d+)$/;
 
 const CIN_FIELDS = [
@@ -63,11 +71,10 @@ export function parseIdentifiers(text, currentYear) {
   const entries = [];
 
   lines.forEach((raw, index) => {
-    const cleaned = clean(raw);
-    if (cleaned === '') return;
+    if (clean(raw) === '') return;
 
     const line = index + 1;
-    const { normalized, type, parts, errors, warnings } = parseLine(raw, cleaned, currentYear);
+    const { normalized, type, parts, errors, warnings } = parseLine(raw, currentYear);
     const duplicateOf = firstLineOf.get(normalized) ?? null;
     if (duplicateOf === null) firstLineOf.set(normalized, line);
 
@@ -112,6 +119,19 @@ function splitAtErrors(normalized, errors) {
   return segments;
 }
 
+// Removes what lists, labels and CSV files add around a number.
+function stripWrapping(raw) {
+  let text = raw.replace(/[\u200B-\u200D\u2060]+/g, '').replace(DASHES, '-').replace(LIST_NUMBER, '');
+
+  let end = text.length;
+  while (end > 0 && TRAILING_PUNCTUATION.test(text[end - 1])) end -= 1;
+  text = text.slice(0, end);
+
+  if (!LLPIN_STARTING_CIN.test(clean(text))) text = text.replace(LABEL, '');
+  // If nothing is left, keep the line as it was so it is reported, not skipped.
+  return text === '' ? raw : text;
+}
+
 function clean(value) {
   return upper(value.replace(WHITESPACE, '').replace(DASHES, '-'));
 }
@@ -121,9 +141,23 @@ function upper(value) {
   return value.replace(/[a-z]+/g, (letters) => letters.toUpperCase());
 }
 
-function parseLine(raw, cleaned, currentYear) {
-  if (hasSeveralIdentifiers(raw)) {
+function parseLine(raw, currentYear) {
+  const text = stripWrapping(raw);
+  const cleaned = clean(text);
+  const isWholeNumber = isIdentifier(cleaned);
+  const idCount = isWholeNumber ? 1 : countIdentifiers(text);
+
+  if (idCount > 1) {
     return unknown(cleaned, 'MULTIPLE_IDS', 'More than one number on this line. Put one per line.');
+  }
+  if (!isWholeNumber && text.trim().includes('\t')) {
+    return unknown(raw.trim(), 'SPREADSHEET_ROW', 'This looks like a spreadsheet row with several columns. Paste only the CIN or LLPIN column.');
+  }
+  if (!isWholeNumber && idCount === 1) {
+    return unknown(raw.trim(), 'EXTRA_TEXT', 'There is other text on this line. Keep only the CIN or LLPIN.');
+  }
+  if (GSTIN_SHAPE.test(cleaned)) {
+    return unknown(cleaned, 'GSTIN_NOT_SUPPORTED', 'This looks like a GSTIN (GST number), not a CIN or LLPIN.');
   }
 
   const compact = cleaned.replaceAll('-', '');
@@ -139,9 +173,12 @@ function unknown(normalized, code, message) {
   return { normalized, type: 'UNKNOWN', parts: null, errors: [issue(code, message)], warnings: [] };
 }
 
-function hasSeveralIdentifiers(raw) {
-  const tokens = raw.split(/[\s,;|]+/).map(clean);
-  return tokens.filter((token) => CIN_SHAPE.test(token) || LLPIN_SHAPE.test(token)).length > 1;
+function isIdentifier(cleaned) {
+  return CIN_SHAPE.test(cleaned.replaceAll('-', '')) || LLPIN_SHAPE.test(cleaned);
+}
+
+function countIdentifiers(text) {
+  return text.split(/[\s,;|]+/).filter((token) => isIdentifier(clean(token))).length;
 }
 
 function looksLikeCin(compact) {
@@ -266,8 +303,11 @@ function crossCheck(values, yearIsNumeric, currentYear) {
       9, 15,
     ));
   }
-  if (values.listing === 'L' && (values.companyClass === 'PTC' || values.companyClass === 'OPC')) {
+  if (values.listing === 'L' && PRIVATE_CLASSES.includes(values.companyClass)) {
     warnings.push(issue('LISTED_PRIVATE', `Marked as listed, but ${values.companyClass} companies aren't normally listed.`));
+  }
+  if (values.registrationNumber === '000000') {
+    warnings.push(issue('ZERO_REGISTRATION_NUMBER', 'Registration number 000000 is unlikely to be real. Please check it.', 16, 21));
   }
   return warnings;
 }
