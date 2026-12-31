@@ -1,0 +1,25 @@
+# Dependencies and test output
+node_modules/
+coverage/
+*.log
+
+# Secrets and local settings
+.env*
+.claude/
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor leftovers
+*.swp
+*~
+
+# Spreadsheets and exports, so client data isn't committed by accident
+*.csv
+*.tsv
+*.xls
+*.xlsx
