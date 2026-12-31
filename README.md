@@ -51,6 +51,9 @@ All paths are relative, so it works at `https://<user>.github.io/<repo>/`.
 | `index.html`, `styles.css` | Page and layout |
 | `tests/` | Parser and page tests |
 | `scripts/serve.mjs` | Local preview server, not used by the published site |
+| `scripts/export-chat.mjs` | Converts a saved Claude Code session to Markdown |
+
+The AI chats used to build this are in [ai-chats](ai-chats/).
 
 ## What it accepts
 
